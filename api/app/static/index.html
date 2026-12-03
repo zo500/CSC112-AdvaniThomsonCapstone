@@ -1,0 +1,1789 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live Match Predictor</title>
+  <style>
+    /* ---------- Colours and sizes in one place ---------- */
+    :root {
+      --bg: #f4f6fb;
+      --card: #ffffff;
+      --text: #1c2333;
+      --muted: #6b7489;
+      --line: #e2e6ef;
+      --home: #2563eb;   /* home team = blue */
+      --draw: #9aa3b5;   /* draw = grey */
+      --away: #e0453a;   /* away team = red */
+      --accent: #10b981; /* GOAL flash = green */
+      --warn: #b45309;   /* "trained model not loaded" note = amber */
+      --radius: 14px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1420;
+        --card: #1a2131;
+        --text: #e8ecf4;
+        --muted: #98a2b8;
+        --line: #2b3448;
+        --home: #5b8cff;
+        --away: #ff6b5e;
+        --warn: #f59e0b;
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.4;
+    }
+    main { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
+    h1 { margin: 0 0 4px; font-size: 1.6rem; }
+    h2 { margin: 0 0 12px; font-size: 1.05rem; color: var(--muted); font-weight: 600; }
+    .subtitle { margin: 0 0 24px; color: var(--muted); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .hidden { display: none !important; }
+
+    /* ---------- Status / error messages ---------- */
+    .status { padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; }
+    .status.loading { background: var(--card); color: var(--muted); border: 1px solid var(--line); }
+    .status.error { background: #fde8e6; color: #8a1c13; border: 1px solid #f5b5ae; }
+
+    /* ---------- Data credit ---------- */
+    .data-note { margin: -12px 0 20px; font-size: 0.85rem; color: var(--muted); }
+    .data-note a { color: var(--home); }
+
+    /* ---------- Match finder: search, filter, random, result list ---------- */
+    .finder-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+    .finder-controls input, .finder-controls select, .finder-controls button {
+      font: inherit;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--text);
+    }
+    .finder-controls input { flex: 1 1 200px; min-width: 0; }
+    .finder-controls select { flex: 1 1 200px; min-width: 0; }
+    .finder-controls button { cursor: pointer; background: var(--home); color: #fff; border-color: var(--home); }
+    .result-count { color: var(--muted); font-size: 0.85rem; margin: 10px 0 6px; }
+    .match-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 320px;   /* scroll inside the list instead of making the page very long */
+      overflow-y: auto;
+    }
+    .match-card {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      text-align: left;
+      font: inherit;
+      color: inherit;
+      background: var(--bg);
+      border: 2px solid transparent;
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+    }
+    .match-card:hover { border-color: var(--line); }
+    .match-card.selected { border-color: var(--home); }
+    .match-card .teams { font-weight: 700; }
+    .match-card .league { color: var(--muted); font-size: 0.85rem; text-align: right; white-space: nowrap; }
+    .model-note { color: var(--muted); font-size: 0.85rem; margin: 12px 0 0; }
+    @media (max-width: 520px) {
+      /* Narrow phones: let the stats table squeeze instead of sticking out of the card. */
+      /* Fixed column widths stop the table growing to fit its longest word. */
+      .stats-table { font-size: 0.85rem; table-layout: fixed; overflow-wrap: break-word; hyphens: auto; }
+      .stats-table th:first-child { width: 28%; }
+      .stats-table th:last-child { width: 26%; }
+      .stats-table th, .stats-table td { padding: 6px 3px; }
+      .stats-table .tag { white-space: normal; }  /* ".stats-table .tag" beats the later ".tag" rule */
+      .match-card { flex-direction: column; align-items: flex-start; gap: 2px; }
+      .match-card .league { text-align: left; white-space: normal; }
+    }
+
+    /* ---------- Scoreboard ---------- */
+    .scoreboard {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 12px;
+      text-align: center;
+      transition: background 0.3s;
+    }
+    .team-name { font-weight: 700; font-size: 1.15rem; }
+    .team-name.home { color: var(--home); }
+    .team-name.away { color: var(--away); }
+    .score { font-size: 2.6rem; font-weight: 800; letter-spacing: 2px; }
+    .minute-row { display: flex; justify-content: space-between; color: var(--muted); margin-top: 12px; font-size: 0.9rem; }
+    .progress { height: 8px; background: var(--line); border-radius: 99px; overflow: hidden; margin-top: 6px; }
+    .progress-fill { height: 100%; width: 0; background: var(--home); transition: width 0.25s; }
+
+    /* The GOAL flash: a banner that pops in for a moment */
+    .goal-banner {
+      margin-top: 12px;
+      text-align: center;
+      font-weight: 800;
+      font-size: 1.3rem;
+      letter-spacing: 3px;
+      color: #fff;
+      background: var(--accent);
+      border-radius: 10px;
+      padding: 8px;
+      animation: pop 0.4s ease-out;
+    }
+    @keyframes pop { from { transform: scale(0.7); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+    .scoreboard.flash { background: rgba(16, 185, 129, 0.15); border-radius: 10px; }
+
+    /* ---------- Controls ---------- */
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .controls button, .controls select {
+      font: inherit;
+      padding: 8px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .controls button.primary { background: var(--home); color: #fff; border-color: var(--home); }
+    .controls button:disabled { opacity: 0.45; cursor: default; }
+    .controls label { color: var(--muted); margin-left: auto; }
+
+    /* ---------- Expected goals ---------- */
+    .xg-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .xg-box { text-align: center; padding: 10px; border-radius: 10px; background: var(--bg); }
+    .xg-value { font-size: 1.8rem; font-weight: 800; }
+    .xg-box.home .xg-value { color: var(--home); }
+    .xg-box.away .xg-value { color: var(--away); }
+    .xg-label { color: var(--muted); font-size: 0.85rem; }
+
+    /* ---------- Win / draw / loss bar ---------- */
+    .outcome-bar { display: flex; height: 34px; border-radius: 10px; overflow: hidden; margin-top: 16px; }
+    .outcome-bar div {
+      display: flex; align-items: center; justify-content: center;
+      color: #fff; font-weight: 700; font-size: 0.9rem;
+      transition: width 0.3s; white-space: nowrap; overflow: hidden;
+    }
+    #bar-home { background: var(--home); }
+    #bar-draw { background: var(--draw); }
+    #bar-away { background: var(--away); }
+    .outcome-labels { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.85rem; margin-top: 6px; }
+
+    /* Same bar colours for the pre-match forecast bar */
+    .outcome-bar .part-home { background: var(--home); }
+    .outcome-bar .part-draw { background: var(--draw); }
+    .outcome-bar .part-away { background: var(--away); }
+
+    /* ---------- Tabs: live replay / pre-match forecasts ---------- */
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 20px; border-bottom: 1px solid var(--line); }
+    .tab {
+      font: inherit; font-weight: 600; color: var(--muted); background: none; cursor: pointer;
+      border: none; border-bottom: 3px solid transparent; padding: 8px 12px; margin-bottom: -1px;
+    }
+    .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--home); }
+    .mode-switch { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .mode-switch button {
+      font: inherit; padding: 8px 14px; border-radius: 99px; cursor: pointer;
+      border: 1px solid var(--line); background: var(--card); color: var(--text);
+    }
+    .mode-switch button[aria-pressed="true"] { background: var(--home); border-color: var(--home); color: #fff; }
+
+    /* ---------- Pre-match forecast card ---------- */
+    .pm-title { font-weight: 700; font-size: 1.15rem; margin: 0 0 4px; }
+    .pm-summary { margin: 0 0 12px; font-weight: 600; }
+    .scorelines td.real { color: var(--accent); font-weight: 700; }
+
+    /* ---------- Chart ---------- */
+    svg { width: 100%; height: auto; display: block; }
+    svg .grid { stroke: var(--line); stroke-width: 1; }
+    svg .axis-text { fill: var(--muted); font-size: 11px; }
+    .legend { color: var(--muted); font-size: 0.85rem; margin-top: 6px; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin: 0 4px 0 10px; }
+
+    /* ---------- Pre-match forecast card ---------- */
+    .prematch-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; text-align: center; }
+    .prematch-row .big { font-size: 1.3rem; font-weight: 800; }
+    .prematch-row .small { color: var(--muted); font-size: 0.85rem; }
+    .home-text { color: var(--home); }
+    .away-text { color: var(--away); }
+    .result-box {
+      margin-top: 14px; padding: 12px 14px; border-radius: 10px;
+      background: var(--bg); border-left: 4px solid var(--accent);
+    }
+    .result-box p { margin: 4px 0; }
+
+    /* ---------- Under the hood: stats table ---------- */
+    .stats-table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+    .stats-table th, .stats-table td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: center; }
+    .stats-table th:first-child, .stats-table td:first-child { text-align: left; }
+    .stats-table td.num { font-weight: 700; font-variant-numeric: tabular-nums; }
+    .tag { display: inline-block; font-size: 0.75rem; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+    .stats-table .pace { display: block; font-size: 0.75rem; font-weight: 400; color: var(--muted); }
+    .form-note { color: var(--muted); font-size: 0.9rem; margin: 12px 0 0; }
+    .tag.used { background: rgba(16, 185, 129, 0.18); color: var(--accent); font-weight: 700; }
+    .tag.shown { background: var(--line); color: var(--muted); }
+
+    /* ---------- Under the hood: the formula with numbers ---------- */
+    .formula-intro { color: var(--muted); font-size: 0.9rem; margin: 16px 0 8px; }
+    .formula-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .formula { background: var(--bg); border-radius: 10px; padding: 12px; }
+    .formula h3 { margin: 0 0 8px; font-size: 1rem; }
+    .formula-row { display: grid; grid-template-columns: 9.5em 1fr; gap: 2px 8px; padding: 4px 0; font-size: 0.9rem; }
+    .formula-row .label { color: var(--muted); }
+    .formula-row .work { font-family: ui-monospace, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .formula-row .work b { color: var(--text); }
+    .formula-row.final { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
+
+    /* ---------- About the model (collapsible) ---------- */
+    .model-note.warn { color: var(--warn); font-weight: 600; }
+    details.about summary { cursor: pointer; font-size: 1.05rem; color: var(--muted); font-weight: 600; }
+    details.about[open] summary { margin-bottom: 12px; }
+    .about h3 { margin: 16px 0 6px; font-size: 0.95rem; }
+    .about p { margin: 6px 0; }
+    .about code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.8rem; color: var(--muted); }
+    .about .honest-note {
+      margin-top: 14px; padding: 10px 12px; border-radius: 10px;
+      background: var(--bg); border-left: 4px solid var(--warn);
+    }
+
+    /* ---------- Market comparison (Kalshi) ---------- */
+    .disclaimer {
+      padding: 10px 12px; border-radius: 10px; margin: 0 0 16px;
+      background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--warn);
+    }
+    .disclaimer p { margin: 4px 0; }
+    .mk-controls label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+    .mk-controls #mk-threshold { flex: 0 0 5em; }
+    .mk-checks { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; color: var(--muted); }
+    .mk-source { display: inline-block; font-weight: 700; padding: 2px 10px; border-radius: 99px; font-size: 0.85rem; }
+    .mk-source.live { background: rgba(16, 185, 129, 0.18); color: var(--accent); }
+    .mk-source.sample { background: rgba(180, 83, 9, 0.18); color: var(--warn); }
+    .mk-headline { font-weight: 600; margin: 10px 0 12px; }
+    .mk-warnings { margin: 0 0 12px; padding: 10px 12px 10px 28px; border-radius: 10px;
+      background: var(--bg); border-left: 4px solid var(--warn); color: var(--warn); }
+    .mk-warnings li { margin: 3px 0; }
+    .mk-table-wrap { overflow-x: auto; }
+    /* On phones this table keeps its natural column widths and scrolls sideways inside its box. */
+    .stats-table.mk-table { min-width: 560px; table-layout: auto; }
+    .stats-table.mk-table th:first-child, .stats-table.mk-table th:last-child { width: auto; }
+    .mk-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .mk-reason { color: var(--muted); font-size: 0.85rem; margin: 4px 0; }
+    .signal { font-weight: 700; padding: 2px 8px; border-radius: 99px; white-space: nowrap; font-size: 0.8rem; }
+    .signal.buy { background: rgba(16, 185, 129, 0.18); color: var(--accent); }
+    .signal.sell { background: rgba(224, 69, 58, 0.15); color: var(--away); }
+    .signal.hold { background: var(--line); color: var(--muted); }
+    .signal.low { background: rgba(180, 83, 9, 0.18); color: var(--warn); }
+
+    @media (max-width: 700px) {
+      .formula-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 520px) {
+      .score { font-size: 2rem; }
+      .team-name { font-size: 1rem; }
+      .controls label { margin-left: 0; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Live Match Predictor</h1>
+
+  <!-- Two tabs. The live replay is the original page, unchanged. -->
+  <div class="tabs" role="tablist">
+    <button id="tab-btn-replay" class="tab" role="tab" aria-selected="true" aria-controls="tab-replay">Live replay (proof of concept)</button>
+    <button id="tab-btn-prematch" class="tab" role="tab" aria-selected="false" aria-controls="tab-prematch">Pre-match forecasts</button>
+    <button id="tab-btn-market" class="tab" role="tab" aria-selected="false" aria-controls="tab-market">Market comparison (Kalshi)</button>
+  </div>
+
+  <div id="tab-replay" role="tabpanel">
+  <p class="subtitle">
+    Minute-by-minute data is only available for a limited set of matches.
+    Pick a match, press Play, and watch the forecast update minute by minute.
+  </p>
+
+  <!-- Credit for the data (required by the StatsBomb user agreement) -->
+  <p class="data-note">
+    Real match events from StatsBomb open data
+    (<a href="https://github.com/statsbomb/open-data" target="_blank" rel="noopener">github.com/statsbomb/open-data</a>).
+    Data provided by StatsBomb.
+  </p>
+
+  <!-- Loading / error messages appear here -->
+  <div id="status" class="status loading">Loading matches…</div>
+
+  <!-- Match finder: search by team, filter by league/season, or pick at random -->
+  <div class="card">
+    <div class="finder-controls">
+      <input id="search" type="search" placeholder="Search a team, e.g. Arsenal" autocomplete="off" aria-label="Search a team">
+      <select id="season-filter" aria-label="League and season">
+        <option value="">All leagues and seasons</option>
+      </select>
+      <button id="btn-random">Random match</button>
+    </div>
+    <div id="result-count" class="result-count"></div>
+    <!-- Result rows are added here by JavaScript -->
+    <div id="match-list" class="match-list"></div>
+  </div>
+
+  <!-- Everything below stays hidden until a match is picked -->
+  <section id="match-view" class="hidden">
+    <div class="card">
+      <div id="scoreboard" class="scoreboard">
+        <div id="home-name" class="team-name home"></div>
+        <div id="score" class="score">0 - 0</div>
+        <div id="away-name" class="team-name away"></div>
+      </div>
+      <div class="minute-row">
+        <span id="minute-label">Minute 0</span>
+        <span id="final-label"></span>
+      </div>
+      <div class="progress"><div id="progress-fill" class="progress-fill"></div></div>
+      <div id="goal-banner" class="goal-banner hidden">GOAL!</div>
+    </div>
+
+    <div class="card controls">
+      <button id="btn-play" class="primary">Play</button>
+      <button id="btn-pause" disabled>Pause</button>
+      <button id="btn-restart">Restart</button>
+      <label for="speed">Speed</label>
+      <select id="speed">
+        <option value="1">Slow (1 s per minute)</option>
+        <option value="0.3" selected>Normal (0.3 s)</option>
+        <option value="0.05">Fast (0.05 s)</option>
+      </select>
+    </div>
+
+    <!-- The model's forecast BEFORE kickoff. It never changes during the match. -->
+    <div class="card">
+      <h2>Model's pre-match forecast</h2>
+      <div class="prematch-row">
+        <div>
+          <div id="pre-xg-home" class="big home-text">–</div>
+          <div class="small"><span id="pre-home-name"></span> expected goals</div>
+        </div>
+        <div>
+          <div id="pre-probs" class="big">–</div>
+          <div class="small">home win / draw / away win</div>
+        </div>
+        <div>
+          <div id="pre-xg-away" class="big away-text">–</div>
+          <div class="small"><span id="pre-away-name"></span> expected goals</div>
+        </div>
+      </div>
+      <!-- Which pre-match method made these numbers -->
+      <p id="pre-model" class="model-note"></p>
+      <!-- Filled in at full time: what actually happened vs the forecast -->
+      <div id="result-box" class="result-box hidden">
+        <p id="result-score"></p>
+        <p id="result-home"></p>
+        <p id="result-away"></p>
+        <p id="result-chance"></p>
+      </div>
+    </div>
+
+    <!-- The form numbers the pre-match forecast was built from. Same for the whole match. -->
+    <div class="card">
+      <h2>Before kickoff: recent form (last 5 games)</h2>
+      <div id="replay-form" class="form-table-slot"></div>
+      <p class="form-note">
+        These are each team's averages over its last 5 games. The pre-match model uses all of
+        these numbers (goals, shots on target, shots and corners, for and against). During the match, the shots on target, shots and corners rows also set how many of each
+        the team "should" have by now (see the pace below).
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>Live forecast: expected final goals</h2>
+      <div class="xg-row">
+        <div class="xg-box home">
+          <div id="xg-home" class="xg-value">–</div>
+          <div id="xg-home-label" class="xg-label"></div>
+        </div>
+        <div class="xg-box away">
+          <div id="xg-away" class="xg-value">–</div>
+          <div id="xg-away-label" class="xg-label"></div>
+        </div>
+      </div>
+      <div class="outcome-bar">
+        <div id="bar-home"></div>
+        <div id="bar-draw"></div>
+        <div id="bar-away"></div>
+      </div>
+      <div class="outcome-labels">
+        <span id="label-home">Home win</span>
+        <span>Draw</span>
+        <span id="label-away">Away win</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Home win chance over time</h2>
+      <svg id="chart" viewBox="0 0 600 220" role="img" aria-label="Home win probability chart"></svg>
+      <div class="legend">
+        <span class="dot" style="background: var(--home)"></span><span id="legend-home">Home goal</span>
+        <span class="dot" style="background: var(--away)"></span><span id="legend-away">Away goal</span>
+      </div>
+    </div>
+
+    <!-- Under the hood: the live inputs and the formula with real numbers -->
+    <div class="card">
+      <h2>Under the hood</h2>
+      <table class="stats-table">
+        <thead>
+          <tr>
+            <th>Stat so far</th>
+            <th id="th-home" class="home-text">Home</th>
+            <th id="th-away" class="away-text">Away</th>
+            <th>Role in the formula</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Goals</td>
+            <td id="st-goals-home" class="num">0</td>
+            <td id="st-goals-away" class="num">0</td>
+            <td><span class="tag used">added to the score</span></td>
+          </tr>
+          <tr>
+            <td>Shots on target</td>
+            <td id="st-sot-home" class="num">0</td>
+            <td id="st-sot-away" class="num">0</td>
+            <td><span class="tag used">50% of pace</span></td>
+          </tr>
+          <tr>
+            <td>Total shots</td>
+            <td id="st-shots-home" class="num">0</td>
+            <td id="st-shots-away" class="num">0</td>
+            <td><span class="tag used">30% of pace</span></td>
+          </tr>
+          <tr>
+            <td>Corners</td>
+            <td id="st-corners-home" class="num">0</td>
+            <td id="st-corners-away" class="num">0</td>
+            <td><span class="tag used">20% of pace</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p class="formula-intro">
+        Remaining xG = pre-match xG × time left × pace adjustment,
+        then Expected final = goals scored + remaining xG.
+        Each pace compares a stat so far with what the team's form says it should have by now:
+        (actual + K) / (expected so far + K). K = 2 for shots on target and corners and K = 4 for
+        total shots keeps early minutes calm. Pace adjustment = 50% shots on target pace
+        + 30% total shots pace + 20% corners pace, limited to 0.75–1.25.
+      </p>
+      <div class="formula-grid">
+        <div id="formula-home" class="formula"></div>
+        <div id="formula-away" class="formula"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Expected goals so far vs actual goals</h2>
+      <svg id="goals-chart" viewBox="0 0 600 220" role="img" aria-label="Expected goals so far against actual goals"></svg>
+      <div class="legend">
+        Solid line = actual goals, dashed line = goals the pre-match forecast expected by that minute.
+      </div>
+    </div>
+  </section>
+
+  <!-- About the pre-match model. Filled in from /model/info. Closed until clicked. -->
+  <details id="about-model" class="card about">
+    <summary>About the model</summary>
+    <p id="about-status" class="model-note">Loading model details…</p>
+
+    <h3>What it predicts</h3>
+    <p>
+      Before kickoff, the model predicts how many goals each team will score over the whole match
+      (expected goals). It is a Poisson regression: one for the home team's goals and one for
+      the away team's goals. Those two numbers then give the home win / draw / away win chances,
+      and the live forecast starts from them.
+    </p>
+
+    <h3>The 16 inputs (averages over each team's last 5 games)</h3>
+    <table class="stats-table">
+      <thead>
+        <tr><th>Group</th><th class="home-text">Home team</th><th class="away-text">Away team</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Goals</td><td>scored, conceded<br><code>home_att_5, home_def_5</code></td>
+          <td>scored, conceded<br><code>away_att_5, away_def_5</code></td></tr>
+        <tr><td>Shots on target</td><td>for, against<br><code>home_sot_for_5, home_sot_against_5</code></td>
+          <td>for, against<br><code>away_sot_for_5, away_sot_against_5</code></td></tr>
+        <tr><td>Shots</td><td>for, against<br><code>home_shots_for_5, home_shots_against_5</code></td>
+          <td>for, against<br><code>away_shots_for_5, away_shots_against_5</code></td></tr>
+        <tr><td>Corners</td><td>for, against<br><code>home_corners_for_5, home_corners_against_5</code></td>
+          <td>for, against<br><code>away_corners_for_5, away_corners_against_5</code></td></tr>
+      </tbody>
+    </table>
+    <p class="form-note">It also gets the league and the two team names.</p>
+
+    <h3>Training data</h3>
+    <p id="about-training">–</p>
+
+    <h3>How well it did on matches it had not seen</h3>
+    <p id="about-test" class="form-note"></p>
+    <table class="stats-table">
+      <thead>
+        <tr><th>Measure (lower is better)</th><th>Model</th><th>Baseline</th></tr>
+      </thead>
+      <tbody id="about-metrics"></tbody>
+    </table>
+    <p class="form-note">The baseline always predicts the average home and away goals from the training part.</p>
+
+    <p class="honest-note">
+      The model was fitted on all matches in its training data, including this season,
+      so these forecasts are not a true out-of-sample test.
+    </p>
+  </details>
+  </div>  <!-- end of the live replay tab -->
+
+  <!-- ============================================================ -->
+  <!-- Pre-match forecasts: any Premier League match in the dataset -->
+  <!-- ============================================================ -->
+  <div id="tab-prematch" role="tabpanel" class="hidden">
+    <p class="subtitle">
+      Forecasts before kickoff for any Premier League match in our dataset. Each one only needs
+      the two teams' last 5 games, so no minute-by-minute data is needed.
+    </p>
+
+    <div id="pm-status" class="status loading">Loading the dataset…</div>
+
+    <div id="pm-content" class="hidden">
+      <div class="mode-switch" role="group" aria-label="Forecast mode">
+        <button id="pm-mode-past" aria-pressed="true">Past fixtures</button>
+        <button id="pm-mode-pick" aria-pressed="false">Pick any two teams</button>
+      </div>
+
+      <!-- Mode 1: past fixtures -->
+      <div id="pm-past" class="card">
+        <div class="finder-controls">
+          <input id="pm-search" type="search" placeholder="Search a team, e.g. Arsenal" autocomplete="off" aria-label="Search a team">
+          <select id="pm-season" aria-label="Season"></select>
+        </div>
+        <div id="pm-result-count" class="result-count"></div>
+        <div id="pm-list" class="match-list"></div>
+      </div>
+
+      <!-- Mode 2: any two teams, using each team's most recent form -->
+      <div id="pm-pick" class="card hidden">
+        <div class="finder-controls">
+          <select id="pm-home" aria-label="Home team"></select>
+          <select id="pm-away" aria-label="Away team"></select>
+          <button id="pm-go">Forecast</button>
+        </div>
+        <label class="result-count" style="display: block">
+          <input id="pm-all-teams" type="checkbox"> Show every team since 2000 (not just the newest season)
+        </label>
+        <p id="pm-pick-error" class="status error hidden" style="margin: 8px 0 0"></p>
+      </div>
+
+      <!-- The forecast for the picked match -->
+      <div id="pm-forecast" class="hidden">
+        <div class="card">
+          <h2>Model's pre-match forecast</h2>
+          <p id="pm-title" class="pm-title"></p>
+          <p id="pm-summary" class="pm-summary"></p>
+          <div class="xg-row">
+            <div class="xg-box home">
+              <div id="pm-xg-home" class="xg-value">–</div>
+              <div id="pm-xg-home-label" class="xg-label"></div>
+            </div>
+            <div class="xg-box away">
+              <div id="pm-xg-away" class="xg-value">–</div>
+              <div id="pm-xg-away-label" class="xg-label"></div>
+            </div>
+          </div>
+          <div class="outcome-bar">
+            <div id="pm-bar-home" class="part-home"></div>
+            <div id="pm-bar-draw" class="part-draw"></div>
+            <div id="pm-bar-away" class="part-away"></div>
+          </div>
+          <div class="outcome-labels">
+            <span id="pm-label-home">Home win</span>
+            <span>Draw</span>
+            <span id="pm-label-away">Away win</span>
+          </div>
+
+          <h2 style="margin-top: 18px">Most likely final scores</h2>
+          <table class="stats-table scorelines">
+            <thead><tr><th>Score</th><th>Chance</th></tr></thead>
+            <tbody id="pm-scorelines"></tbody>
+          </table>
+          <p id="pm-model" class="model-note"></p>
+        </div>
+
+        <div class="card">
+          <h2>Before kickoff: recent form (last 5 games)</h2>
+          <div id="pm-form" class="form-table-slot"></div>
+          <p class="form-note">
+            These are each team's averages over its last 5 games before kickoff. The model uses all
+            of these numbers (goals, shots on target, shots and corners, for and against).
+          </p>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>About these forecasts</h2>
+        <p id="pm-about-label" class="model-note" style="margin-top: 0"></p>
+        <p class="form-note">
+          The model was fitted on all matches in its training data, so forecasts for past fixtures
+          are not an out-of-sample test. Forecasts for new matchups use each team's most recent five
+          games in the dataset, which ends in January 2025.
+        </p>
+        <p id="pm-accuracy" class="form-note"></p>
+      </div>
+    </div>
+  </div>  <!-- end of the pre-match tab -->
+
+  <!-- Third tab: our model's probabilities next to Kalshi's prices. Suggestions only. -->
+  <div id="tab-market" role="tabpanel" class="hidden">
+    <p class="subtitle">
+      Compares the model's pre-match chances with the prices on Kalshi, a prediction market. A YES
+      price of 40 cents means the market thinks about 40%. The browser only talks to this API,
+      which reads Kalshi's public prices.
+    </p>
+
+    <div class="disclaimer">
+      <p><strong>Class project. These are suggestions from a simple model, not financial advice. No trades are placed.</strong></p>
+      <p>When the model and the market disagree, the market is usually right. A disagreement is a prompt to look closer, not a sure thing.</p>
+    </div>
+
+    <div class="card">
+      <div class="finder-controls mk-controls">
+        <input id="mk-ticker" type="text" value="KXEPLGAME-26DEC01COVIPS-COV" aria-label="Kalshi ticker" spellcheck="false">
+        <label for="mk-threshold">Threshold (cents)
+          <input id="mk-threshold" type="number" value="5" min="0" max="50" step="1">
+        </label>
+        <button id="mk-go">Compare</button>
+      </div>
+      <div class="mk-checks">
+        <label><input id="mk-auto" type="checkbox"> Auto-refresh every 5 s</label>
+        <label><input id="mk-demo" type="checkbox"> Use sample data (no internet)</label>
+      </div>
+    </div>
+
+    <div id="mk-status" class="status loading hidden"></div>
+
+    <div id="mk-result" class="card hidden">
+      <p class="pm-title" id="mk-title"></p>
+      <p style="margin: 0"><span id="mk-source" class="mk-source"></span> <span id="mk-time" class="form-note"></span></p>
+      <p id="mk-headline" class="mk-headline"></p>
+      <ul id="mk-warnings" class="mk-warnings hidden"></ul>
+      <div class="mk-table-wrap">
+        <table class="stats-table mk-table">
+          <thead>
+            <tr>
+              <th>Outcome</th><th>Kalshi bid / ask</th><th>Kalshi implied</th>
+              <th>Model</th><th>Edge</th><th>Suggestion</th>
+            </tr>
+          </thead>
+          <tbody id="mk-rows"></tbody>
+        </table>
+      </div>
+      <div id="mk-reasons"></div>
+      <p id="mk-model" class="form-note"></p>
+      <p class="form-note">
+        Edge: how many cents the model's chance is above the ask (buy) or below the bid (sell).
+        BUY YES only if it beats the ask by more than the threshold, SELL YES only if it is under the
+        bid by more than the threshold, else HOLD. The threshold covers the spread, fees, and a model
+        that is only a little better than guessing.
+      </p>
+    </div>
+  </div>  <!-- end of the market tab -->
+
+  <!-- The recent-form table, written once and copied into both tabs by fillFormTable(). -->
+  <template id="form-table-template">
+    <table class="stats-table">
+      <thead>
+        <tr>
+          <th>Average per game</th>
+          <th class="form-th-home home-text">Home</th>
+          <th class="form-th-away away-text">Away</th>
+        </tr>
+      </thead>
+      <tbody class="form-body"></tbody>
+    </table>
+  </template>
+</main>
+
+<script>
+  // ================================================================
+  // State: everything the page needs to remember
+  // ================================================================
+  let currentMatch = null;   // the MatchSummary that is picked
+  let eventSource = null;    // the open SSE connection (null when paused)
+  let history = [];          // every LivePrediction seen so far, in order
+  let goals = [];            // goal markers: { minute, side: "home" | "away" }
+
+  // A shortcut so we don't write document.getElementById everywhere.
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  // ================================================================
+  // Messages
+  // ================================================================
+  function showStatus(text, kind) {
+    // kind is "loading" or "error"
+    const box = $("status");
+    box.textContent = text;
+    box.className = "status " + kind;
+  }
+
+  function hideStatus() {
+    $("status").className = "status hidden";
+  }
+
+  // ================================================================
+  // Step 1: find a match (search box, league/season dropdown, random)
+  // ================================================================
+  const LIST_LIMIT = 50;  // how many rows we ask the API for at once
+
+  // Fetch JSON from our API, or throw an Error with a readable message.
+  async function getJson(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    return response.json();
+  }
+
+  // Runs once when the page opens.
+  async function init() {
+    try {
+      // The dropdown: one option per league + season, e.g. "Premier League 2015/2016 (370)".
+      const seasons = await getJson("/matches/seasons");
+      for (const s of seasons) {
+        const option = document.createElement("option");
+        option.value = s.league + "|" + s.season;  // both are needed to tell leagues apart
+        option.textContent = s.league + " " + s.season + " (" + s.matches + ")";
+        $("season-filter").append(option);
+      }
+      // No seasons means the match bank has not been built on this computer yet.
+      if (seasons.length === 0) {
+        showStatus("No matches yet. Build the match bank first (see docs/data-sources.md), then restart the server.", "error");
+        return;
+      }
+      await searchMatches();
+    } catch (err) {
+      showStatus("Could not reach the API (" + err.message + "). Is the server running?", "error");
+    }
+  }
+
+  // ================================================================
+  // About the model: training size, dates and test results from /model/info
+  // ================================================================
+  // [label, model metric name, baseline metric name]
+  const METRIC_ROWS = [
+    ["Poisson deviance", "model_poisson_deviance", "baseline_poisson_deviance"],
+    ["Mean absolute error (goals)", "model_mae", "baseline_mae"],
+    ["Root mean squared error (goals)", "model_rmse", "baseline_rmse"],
+  ];
+
+  // e.g. "2013-08-17" -> "17 Aug 2013"
+  function niceDate(text) {
+    const d = new Date(text + "T00:00:00");
+    return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  }
+
+  async function loadModelInfo() {
+    let info;
+    try {
+      info = await getJson("/model/info");
+    } catch (err) {
+      $("about-status").textContent = "Could not load the model details (" + err.message + ").";
+      return;
+    }
+
+    if (info.model_loaded) {
+      $("about-status").textContent = "The trained model is loaded and makes every pre-match forecast.";
+      $("about-status").classList.remove("warn");
+    } else {
+      $("about-status").textContent =
+        "The trained model could not be loaded, so forecasts use a simple form-based estimate instead. " +
+        "(" + info.load_error + ")";
+      $("about-status").classList.add("warn");
+    }
+    if (!info.info_found) {
+      $("about-training").textContent = "No training details found. Run scripts/train_pl_model.py.";
+      return;
+    }
+
+    $("about-training").textContent =
+      info.training_matches.toLocaleString("en-GB") + " Premier League matches from " +
+      niceDate(info.date_from) + " to " + niceDate(info.date_to) + ". " +
+      (info.matches_with_stats
+        ? info.matches_with_stats.toLocaleString("en-GB") + " of them have shot and corner stats (" +
+          niceDate(info.stats_date_from) + " to " + niceDate(info.stats_date_to) +
+          "); for the rest, the missing numbers are filled with typical values. "
+        : "") +
+      "Regularisation strength (alpha) " + info.best_alpha + " was picked by 5 time-ordered cross-validation folds.";
+    $("about-test").textContent =
+      "Fitted on the first 80% of matches by date (" + info.test_split.train_matches.toLocaleString("en-GB") +
+      "), then tested on the last 20% (" + info.test_split.test_matches.toLocaleString("en-GB") + " matches from " +
+      niceDate(info.test_date_from) + ").";
+
+    const body = $("about-metrics");
+    body.innerHTML = "";
+    for (const [label, modelKey, baseKey] of METRIC_ROWS) {
+      const row = document.createElement("tr");
+      row.innerHTML =
+        "<td>" + label + "</td>" +
+        '<td class="num">' + info.metrics[modelKey].toFixed(3) + "</td>" +
+        '<td class="num">' + info.metrics[baseKey].toFixed(3) + "</td>";
+      body.append(row);
+    }
+  }
+
+  // The current search box and dropdown values, as URL query parameters.
+  function filterParams() {
+    const params = new URLSearchParams();
+    const team = $("search").value.trim();
+    if (team) params.set("team", team);
+    const choice = $("season-filter").value;  // "" or "League|Season"
+    if (choice) {
+      const parts = choice.split("|");
+      params.set("league", parts[0]);
+      params.set("season", parts[1]);
+    }
+    return params;
+  }
+
+  async function searchMatches() {
+    const params = filterParams();
+    params.set("limit", LIST_LIMIT);
+    try {
+      const matches = await getJson("/matches?" + params.toString());
+      hideStatus();
+      showMatchCards(matches);
+    } catch (err) {
+      showStatus("Could not load matches (" + err.message + "). Is the server running?", "error");
+    }
+  }
+
+  // Wait until the user stops typing for a moment, so we don't call the API on every key.
+  let searchTimer = null;
+  function onSearchInput() {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(searchMatches, 250);
+  }
+
+  async function pickRandom() {
+    try {
+      const match = await getJson("/matches/random?" + filterParams().toString());
+      hideStatus();
+      await selectMatch(match, null);
+      // The match view is below the list, so bring it into sight.
+      $("match-view").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) {
+      showStatus("No match fits those filters.", "error");
+    }
+  }
+
+  // "2015-09-19" -> "19 Sep 2015" (in the reader's own date style)
+  function niceDate(isoDate) {
+    return new Date(isoDate + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  }
+
+  function showMatchCards(matches) {
+    const list = $("match-list");
+    list.innerHTML = "";
+    if (matches.length === 0) {
+      $("result-count").textContent = "No matches found. Try another team name or season.";
+      return;
+    }
+    $("result-count").textContent = matches.length === LIST_LIMIT
+      ? "Showing the " + LIST_LIMIT + " newest matches. Type a team name to narrow it down."
+      : matches.length + (matches.length === 1 ? " match" : " matches");
+
+    for (const match of matches) {
+      const card = document.createElement("button");
+      card.className = "match-card";
+      // textContent (not innerHTML) so team names are shown as plain text, never run as HTML.
+      const teams = document.createElement("div");
+      teams.className = "teams";
+      teams.textContent = match.home_team + " v " + match.away_team;
+      // Date and league, but NOT the score, so the replay stays a surprise.
+      const league = document.createElement("div");
+      league.className = "league";
+      league.textContent = match.date
+        ? niceDate(match.date) + " · " + match.league + " " + match.season
+        : match.league + " · " + match.status;
+      card.append(teams, league);
+      card.addEventListener("click", () => selectMatch(match, card));
+      list.append(card);
+    }
+  }
+
+  // ================================================================
+  // Step 2: pick a match and show its kickoff (minute 0) forecast
+  // ================================================================
+  async function selectMatch(match, card) {
+    stopStream();
+    currentMatch = match;
+
+    // Highlight the chosen row (a random pick may not be in the list, so card can be null).
+    document.querySelectorAll(".match-card").forEach((c) => c.classList.remove("selected"));
+    if (card) card.classList.add("selected");
+
+    // Fill in team names everywhere they appear.
+    $("home-name").textContent = match.home_team;
+    $("away-name").textContent = match.away_team;
+    $("xg-home-label").textContent = match.home_team;
+    $("xg-away-label").textContent = match.away_team;
+    $("label-home").textContent = match.home_team + " win";
+    $("label-away").textContent = match.away_team + " win";
+    $("legend-home").textContent = match.home_team + " goal";
+    $("legend-away").textContent = match.away_team + " goal";
+    $("pre-home-name").textContent = match.home_team;
+    $("pre-away-name").textContent = match.away_team;
+    $("th-home").textContent = match.home_team;
+    $("th-away").textContent = match.away_team;
+    $("final-label").textContent = "Full time: " + match.minute + "'";
+    $("match-view").classList.remove("hidden");
+
+    await loadKickoff();
+  }
+
+  async function loadKickoff() {
+    // Start fresh: no history, no goals, and show the minute-0 forecast.
+    history = [];
+    goals = [];
+    showStatus("Loading forecast…", "loading");
+    try {
+      const response = await fetch("/matches/" + currentMatch.id + "/prediction?minute=0");
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      hideStatus();
+      showPrediction(await response.json());
+    } catch (err) {
+      showStatus("Could not load the forecast (" + err.message + ").", "error");
+    }
+    updateButtons();
+  }
+
+  // ================================================================
+  // Step 3: draw one prediction on the page
+  // ================================================================
+  function showPrediction(p) {
+    // Did someone score since the last minute we saw?
+    const prev = history[history.length - 1];
+    if (prev) {
+      if (p.home_goals_now > prev.home_goals_now) addGoal(p.minute, "home");
+      if (p.away_goals_now > prev.away_goals_now) addGoal(p.minute, "away");
+    }
+    history.push(p);
+
+    // Scoreboard and progress bar
+    $("score").textContent = p.home_goals_now + " - " + p.away_goals_now;
+    $("minute-label").textContent = "Minute " + p.minute + "'";
+    $("progress-fill").style.width = (100 * p.minute / currentMatch.minute) + "%";
+
+    // Expected final goals, rounded to 2 decimals for reading
+    $("xg-home").textContent = p.home_expected_final_goals.toFixed(2);
+    $("xg-away").textContent = p.away_expected_final_goals.toFixed(2);
+
+    // Stacked bar: each part's width is its probability
+    setBarPart("bar-home", p.home_win_prob);
+    setBarPart("bar-draw", p.draw_prob);
+    setBarPart("bar-away", p.away_win_prob);
+
+    drawChart();
+
+    // Phase 9b: the model's working (only if the API sent it)
+    if (p.details) {
+      showPreMatch(p);
+      fillFormTable("replay-form", currentMatch.home_team, currentMatch.away_team, p.details.recent_form);
+      showStatsTable(p.details);
+      showFormula("formula-home", currentMatch.home_team, p.details.pre_match_home_xg, p.details.home, p.details, p.minute);
+      showFormula("formula-away", currentMatch.away_team, p.details.pre_match_away_xg, p.details.away, p.details, p.minute);
+      drawGoalsChart();
+    }
+  }
+
+  // Format a number with 2 decimals, e.g. 1.5 -> "1.50".
+  function fmt(n) {
+    return n.toFixed(2);
+  }
+
+  // Format a probability as a whole percent, e.g. 0.4415 -> "44%".
+  function pct(prob) {
+    return Math.round(prob * 100) + "%";
+  }
+
+  // ================================================================
+  // Phase 9b: the pre-match forecast, and the result at full time
+  // ================================================================
+  function showPreMatch(p) {
+    const d = p.details;
+    $("pre-model").textContent = "How: " + d.pre_match_model + ".";
+    // Anything other than the trained model is a fallback, so make that stand out.
+    $("pre-model").classList.toggle("warn", !d.pre_match_model.startsWith("Poisson regression model"));
+    $("pre-xg-home").textContent = fmt(d.pre_match_home_xg);
+    $("pre-xg-away").textContent = fmt(d.pre_match_away_xg);
+    $("pre-probs").textContent =
+      pct(d.pre_match_home_win_prob) + " / " + pct(d.pre_match_draw_prob) + " / " + pct(d.pre_match_away_win_prob);
+
+    // Only show the comparison once the match is over.
+    const finished = p.minute >= currentMatch.minute;
+    $("result-box").classList.toggle("hidden", !finished);
+    if (!finished) return;
+
+    const home = currentMatch.home_team;
+    const away = currentMatch.away_team;
+    $("result-score").textContent =
+      "Final score: " + home + " " + p.home_goals_now + " - " + p.away_goals_now + " " + away + ".";
+    $("result-home").textContent = compareText(home, p.home_goals_now, d.pre_match_home_xg);
+    $("result-away").textContent = compareText(away, p.away_goals_now, d.pre_match_away_xg);
+
+    // Which result happened, and what chance did the model give it before kickoff?
+    let outcome, chance;
+    if (p.home_goals_now > p.away_goals_now) {
+      outcome = home + " win";
+      chance = d.pre_match_home_win_prob;
+    } else if (p.home_goals_now < p.away_goals_now) {
+      outcome = away + " win";
+      chance = d.pre_match_away_win_prob;
+    } else {
+      outcome = "Draw";
+      chance = d.pre_match_draw_prob;
+    }
+    $("result-chance").textContent =
+      "Result: " + outcome + ". Before kickoff the model gave this result a " + pct(chance) + " chance.";
+  }
+
+  // e.g. "Arsenal scored 0.50 more than expected (2 goals vs 1.50 expected)."
+  function compareText(team, goals, expected) {
+    const diff = goals - expected;
+    let words;
+    if (Math.abs(diff) < 0.005) words = "scored exactly as expected";
+    else if (diff > 0) words = "scored " + fmt(diff) + " more than expected";
+    else words = "scored " + fmt(-diff) + " fewer than expected";
+    const goalWord = goals === 1 ? " goal" : " goals";
+    return team + " " + words + " (" + goals + goalWord + " vs " + fmt(expected) + " expected).";
+  }
+
+  // ================================================================
+  // Recent form: the last-5-games numbers behind the pre-match forecast
+  // ================================================================
+  // [label, feature name without "home_"/"away_"]
+  const FORM_ROWS = [
+    ["Goals scored", "att_5"],
+    ["Goals conceded", "def_5"],
+    ["Shots on target for", "sot_for_5"],
+    ["Shots on target against", "sot_against_5"],
+    ["Shots for", "shots_for_5"],
+    ["Shots against", "shots_against_5"],
+    ["Corners for", "corners_for_5"],
+    ["Corners against", "corners_against_5"],
+  ];
+
+  // The recent-form table, used by BOTH tabs. `slotId` is where it goes
+  // ("replay-form" or "pm-form"). The table comes from <template id="form-table-template">.
+  function fillFormTable(slotId, homeName, awayName, form) {
+    const slot = $(slotId);
+    if (!slot.querySelector("table")) {
+      slot.append($("form-table-template").content.cloneNode(true));
+    }
+    slot.querySelector(".form-th-home").textContent = homeName;
+    slot.querySelector(".form-th-away").textContent = awayName;
+
+    const body = slot.querySelector(".form-body");
+    body.innerHTML = "";
+    if (!form || !("home_att_5" in form)) return;  // older API without the form numbers
+    for (const [label, name] of FORM_ROWS) {
+      const row = document.createElement("tr");
+      row.innerHTML =
+        "<td>" + label + "</td>" +
+        '<td class="num">' + fmtOrDash(form["home_" + name]) + "</td>" +
+        '<td class="num">' + fmtOrDash(form["away_" + name]) + "</td>";
+      body.append(row);
+    }
+  }
+
+  // Like fmt, but "–" when a number is missing (old seasons have no shot or corner stats).
+  function fmtOrDash(n) {
+    return n === null || n === undefined ? "–" : fmt(n);
+  }
+
+  // ================================================================
+  // Phase 9b: under the hood (live stats table and the formula)
+  // ================================================================
+  // Put a count in a table cell with that stat's current pace under it.
+  function setCountAndPace(id, count, pace) {
+    const cell = $(id);
+    cell.textContent = count;
+    const line = document.createElement("span");
+    line.className = "pace";
+    line.textContent = "pace " + fmt(pace);
+    cell.append(line);
+  }
+
+  function showStatsTable(d) {
+    $("st-goals-home").textContent = d.home.goals;
+    $("st-goals-away").textContent = d.away.goals;
+    setCountAndPace("st-sot-home", d.home.shots_on_target, d.home.pace_sot);
+    setCountAndPace("st-sot-away", d.away.shots_on_target, d.away.pace_sot);
+    setCountAndPace("st-shots-home", d.home.total_shots, d.home.pace_shots);
+    setCountAndPace("st-shots-away", d.away.total_shots, d.away.pace_shots);
+    setCountAndPace("st-corners-home", d.home.corners, d.home.pace_corners);
+    setCountAndPace("st-corners-away", d.away.corners, d.away.pace_corners);
+  }
+
+  // One line of the formula: a label on the left, the working on the right.
+  function formulaRow(label, working, isFinal) {
+    const row = document.createElement("div");
+    row.className = isFinal ? "formula-row final" : "formula-row";
+    const left = document.createElement("span");
+    left.className = "label";
+    left.textContent = label;
+    const right = document.createElement("span");
+    right.className = "work";
+    right.textContent = working;
+    row.append(left, right);
+    return row;
+  }
+
+  // Write out the formula for one team with this minute's numbers filled in.
+  function showFormula(boxId, teamName, preXg, team, d, minute) {
+    const timeLeft = d.time_left_fraction;
+    // pace_blended is before the 0.75..1.25 limit, so a difference means the limit kicked in.
+    const clamped = Math.abs(team.pace_blended - team.pace_adjustment) > 1e-9;
+
+    const box = $(boxId);
+    box.innerHTML = "";
+    const title = document.createElement("h3");
+    title.textContent = teamName;
+    box.append(title);
+
+    // Same rule as live.py: minutes past 90 (stoppage time) count as no time left.
+    box.append(formulaRow("Time left", "(90 − " + Math.min(minute, 90) + ") / 90 = " + fmt(timeLeft)));
+    // Each pace: (actual + K) / (expected so far + K), with the same K values as live.py.
+    box.append(formulaRow(
+      "Shots on target pace",
+      "(" + team.shots_on_target + " + 2) / (" + fmt(team.expected_sot_so_far) + " + 2) = " + fmt(team.pace_sot)
+    ));
+    box.append(formulaRow(
+      "Total shots pace",
+      "(" + team.total_shots + " + 4) / (" + fmt(team.expected_shots_so_far) + " + 4) = " + fmt(team.pace_shots)
+    ));
+    box.append(formulaRow(
+      "Corners pace",
+      "(" + team.corners + " + 2) / (" + fmt(team.expected_corners_so_far) + " + 2) = " + fmt(team.pace_corners)
+    ));
+    box.append(formulaRow(
+      "Pace adjustment",
+      "0.5 × " + fmt(team.pace_sot) + " + 0.3 × " + fmt(team.pace_shots) + " + 0.2 × " + fmt(team.pace_corners) +
+        " = " + fmt(team.pace_blended) + (clamped ? " → limited to " + fmt(team.pace_adjustment) : "")
+    ));
+    box.append(formulaRow(
+      "Remaining xG",
+      fmt(preXg) + " × " + fmt(timeLeft) + " × " + fmt(team.pace_adjustment) + " = " + fmt(team.remaining_xg)
+    ));
+    box.append(formulaRow(
+      "Expected final",
+      team.goals + " + " + fmt(team.remaining_xg) + " = " + fmt(team.goals + team.remaining_xg),
+      true
+    ));
+  }
+
+  function setBarPart(id, prob) {
+    const pct = Math.round(prob * 100);
+    const part = $(id);
+    part.style.width = (prob * 100) + "%";
+    // Hide the text when the slice is too thin to fit it.
+    part.textContent = pct >= 8 ? pct + "%" : "";
+  }
+
+  function addGoal(minute, side) {
+    goals.push({ minute: minute, side: side });
+    flashGoal();
+  }
+
+  function flashGoal() {
+    // Show the GOAL banner and tint the scoreboard for 1.5 seconds.
+    const banner = $("goal-banner");
+    banner.classList.remove("hidden");
+    $("scoreboard").classList.add("flash");
+    setTimeout(() => {
+      banner.classList.add("hidden");
+      $("scoreboard").classList.remove("flash");
+    }, 1500);
+  }
+
+  // ================================================================
+  // Step 4: line charts (inline SVG, no libraries)
+  // Both charts share these helpers. x is always the match minute;
+  // y goes from 0 at the bottom up to yMax at the top.
+  // ================================================================
+  const CHART = { width: 600, height: 220, left: 40, right: 10, top: 10, bottom: 28 };
+
+  // Turn a match minute into an x position.
+  function xFor(minute) {
+    const plotWidth = CHART.width - CHART.left - CHART.right;
+    return CHART.left + plotWidth * (minute / currentMatch.minute);
+  }
+
+  // Turn a value (0..yMax) into a y position. SVG y grows downwards, hence "1 -".
+  function yFor(value, yMax) {
+    const plotHeight = CHART.height - CHART.top - CHART.bottom;
+    return CHART.top + plotHeight * (1 - value / yMax);
+  }
+
+  // Grid lines with labels at each value in yTicks, and minute labels along the bottom.
+  function drawAxes(svg, yMax, yTicks, labelFor) {
+    for (const value of yTicks) {
+      const y = yFor(value, yMax);
+      svg.append(svgEl("line", { x1: CHART.left, x2: CHART.width - CHART.right, y1: y, y2: y, class: "grid" }));
+      const label = svgEl("text", { x: CHART.left - 6, y: y + 4, "text-anchor": "end", class: "axis-text" });
+      label.textContent = labelFor(value);
+      svg.append(label);
+    }
+    for (const minute of [0, 45, currentMatch.minute]) {
+      const label = svgEl("text", { x: xFor(minute), y: CHART.height - 8, "text-anchor": "middle", class: "axis-text" });
+      label.textContent = minute + "'";
+      svg.append(label);
+    }
+  }
+
+  // One line through every minute seen so far. valueOf picks the number from each prediction.
+  function drawLine(svg, yMax, valueOf, colour, dashed) {
+    const points = history.map((p) => xFor(p.minute) + "," + yFor(valueOf(p), yMax)).join(" ");
+    svg.append(svgEl("polyline", {
+      points: points, fill: "none", stroke: colour, "stroke-width": 2.5,
+      "stroke-linejoin": "round", "stroke-dasharray": dashed ? "6 5" : "none",
+    }));
+  }
+
+  // Chart 2 (phase 9b): expected goals so far (dashed) vs actual goals (solid), per team.
+  function drawGoalsChart() {
+    const svg = $("goals-chart");
+    svg.innerHTML = "";
+
+    // The top of the chart: at least 3 goals, more if a team scores lots.
+    const last = history[history.length - 1];
+    const yMax = Math.max(
+      3,
+      last.home_goals_now,
+      last.away_goals_now,
+      Math.ceil(last.details.home.expected_goals_so_far),
+      Math.ceil(last.details.away.expected_goals_so_far)
+    );
+    const ticks = [];
+    for (let g = 0; g <= yMax; g++) ticks.push(g);
+    drawAxes(svg, yMax, ticks, (g) => String(g));
+
+    drawLine(svg, yMax, (p) => p.details.home.expected_goals_so_far, "var(--home)", true);
+    drawLine(svg, yMax, (p) => p.details.away.expected_goals_so_far, "var(--away)", true);
+    drawLine(svg, yMax, (p) => p.home_goals_now, "var(--home)", false);
+    drawLine(svg, yMax, (p) => p.away_goals_now, "var(--away)", false);
+  }
+
+  // Make an SVG element with the given attributes.
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const name in attrs) el.setAttribute(name, attrs[name]);
+    return el;
+  }
+
+  // Chart 1: home win chance over time.
+  function drawChart() {
+    const svg = $("chart");
+    svg.innerHTML = "";  // redraw from scratch each time (simple, and fast enough)
+
+    // Grid lines at 0%, 50%, 100% (probabilities go from 0 to 1)
+    drawAxes(svg, 1, [0, 0.5, 1], pct);
+
+    // Goal markers: a dashed line at the goal minute, in the scoring team's colour
+    for (const goal of goals) {
+      const colour = goal.side === "home" ? "var(--home)" : "var(--away)";
+      const x = xFor(goal.minute);
+      svg.append(svgEl("line", {
+        x1: x, x2: x, y1: CHART.top, y2: CHART.height - CHART.bottom,
+        stroke: colour, "stroke-dasharray": "4 4", "stroke-width": 1.5,
+      }));
+      svg.append(svgEl("circle", { cx: x, cy: CHART.top + 6, r: 5, fill: colour }));
+    }
+
+    // The home win line itself: join every point we have seen
+    drawLine(svg, 1, (p) => p.home_win_prob, "var(--home)", false);
+  }
+
+  // ================================================================
+  // Step 5 and 6: Play / Pause / Restart using the SSE stream
+  // ================================================================
+  function lastMinuteSeen() {
+    return history.length ? history[history.length - 1].minute : -1;
+  }
+
+  function isFinished() {
+    return currentMatch && lastMinuteSeen() >= currentMatch.minute;
+  }
+
+  function play() {
+    if (!currentMatch || eventSource) return;
+    if (isFinished()) return restart();
+
+    // Continue from the minute after the last one we saw.
+    const start = lastMinuteSeen() + 1;
+    const speed = $("speed").value;
+    const url = "/matches/" + currentMatch.id + "/stream?speed=" + speed + "&start=" + start;
+
+    eventSource = new EventSource(url);
+
+    // Each message is one LivePrediction as JSON.
+    eventSource.onmessage = (event) => {
+      const prediction = JSON.parse(event.data);
+      showPrediction(prediction);
+      // At full time we close the connection ourselves. Otherwise EventSource
+      // would automatically reconnect and replay the stream.
+      if (prediction.minute >= currentMatch.minute) {
+        stopStream();
+        $("minute-label").textContent = "Full time";
+      }
+    };
+
+    eventSource.onerror = () => {
+      stopStream();
+      showStatus("Lost connection to the live stream. Is the server still running?", "error");
+    };
+
+    hideStatus();
+    updateButtons();
+  }
+
+  function stopStream() {
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+    updateButtons();
+  }
+
+  function pause() {
+    stopStream();
+  }
+
+  async function restart() {
+    stopStream();
+    await loadKickoff();
+    play();
+  }
+
+  function updateButtons() {
+    const playing = eventSource !== null;
+    $("btn-play").disabled = playing;
+    $("btn-pause").disabled = !playing;
+    $("btn-play").textContent = isFinished() ? "Replay" : (lastMinuteSeen() > 0 ? "Resume" : "Play");
+  }
+
+  // Changing speed while playing: reconnect from the current minute at the new speed.
+  function changeSpeed() {
+    if (eventSource) {
+      stopStream();
+      play();
+    }
+  }
+
+  // ================================================================
+  // Wire up the buttons and start
+  // ================================================================
+  $("btn-play").addEventListener("click", play);
+  $("btn-pause").addEventListener("click", pause);
+  $("btn-restart").addEventListener("click", restart);
+  $("speed").addEventListener("change", changeSpeed);
+
+  $("search").addEventListener("input", onSearchInput);
+  $("season-filter").addEventListener("change", searchMatches);
+  $("btn-random").addEventListener("click", pickRandom);
+
+  // ================================================================
+  // Tabs
+  // ================================================================
+  let prematchStarted = false;  // the pre-match tab loads its data the first time it is opened
+
+  function showTab(name) {
+    // name is "replay", "prematch" or "market"
+    for (const tab of ["replay", "prematch", "market"]) {
+      $("tab-" + tab).classList.toggle("hidden", tab !== name);
+      $("tab-btn-" + tab).setAttribute("aria-selected", String(tab === name));
+    }
+    if (name === "prematch" && !prematchStarted) {
+      prematchStarted = true;
+      initPrematch();
+    }
+    if (name !== "market") stopAutoRefresh();  // don't keep asking for prices on another tab
+  }
+
+  // ================================================================
+  // Pre-match forecasts tab
+  // ================================================================
+  const PM_LIST_LIMIT = 100;
+
+  function pmStatus(text, kind) {
+    const box = $("pm-status");
+    box.textContent = text;
+    box.className = "status " + kind;
+  }
+
+  // Like getJson, but uses the API's own error message (e.g. "dataset not available").
+  async function getJsonOrDetail(url) {
+    const response = await fetch(url);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || "HTTP " + response.status);
+    return body;
+  }
+
+  async function initPrematch() {
+    let info;
+    try {
+      info = await getJsonOrDetail("/prematch/info");
+    } catch (err) {
+      pmStatus("Could not reach the API (" + err.message + "). Is the server running?", "error");
+      return;
+    }
+    if (!info.available) {
+      pmStatus(info.message, "error");
+      return;
+    }
+    $("pm-status").className = "status hidden";
+    $("pm-content").classList.remove("hidden");
+    showPrematchAbout(info);
+
+    // Season dropdown, newest first (the default).
+    for (const s of info.seasons) {
+      const option = document.createElement("option");
+      option.value = s.season;
+      option.textContent = s.season + " (" + s.fixtures + " matches)";
+      $("pm-season").append(option);
+    }
+    const all = document.createElement("option");
+    all.value = "";
+    all.textContent = "All seasons";
+    $("pm-season").append(all);
+
+    await searchFixtures();
+  }
+
+  function showPrematchAbout(info) {
+    $("pm-about-label").textContent = "How: " + info.model_label + ".";
+    $("pm-about-label").classList.toggle("warn", !info.trained_model_used);
+    if (info.accuracy_season && info.accuracy_matches) {
+      const share = Math.round(100 * info.accuracy_correct / info.accuracy_matches);
+      $("pm-accuracy").textContent =
+        "In the " + info.accuracy_season + " season, the model's most likely result (home win, draw or " +
+        "away win) was right in " + info.accuracy_correct + " of " + info.accuracy_matches + " matches (" +
+        share + "%). This is in-sample, so it is better than you should expect for new matches.";
+    }
+  }
+
+  let pmSearchTimer = null;
+  function onPmSearchInput() {
+    // Wait until typing pauses, so we don't call the API on every key press.
+    clearTimeout(pmSearchTimer);
+    pmSearchTimer = setTimeout(searchFixtures, 250);
+  }
+
+  async function searchFixtures() {
+    const params = new URLSearchParams({ limit: PM_LIST_LIMIT });
+    const team = $("pm-search").value.trim();
+    if (team) params.set("team", team);
+    if ($("pm-season").value) params.set("season", $("pm-season").value);
+    try {
+      showFixtureCards(await getJsonOrDetail("/prematch/fixtures?" + params));
+    } catch (err) {
+      $("pm-result-count").textContent = "Could not load matches (" + err.message + ").";
+    }
+  }
+
+  function showFixtureCards(fixtures) {
+    const list = $("pm-list");
+    list.innerHTML = "";
+    if (fixtures.length === 0) {
+      $("pm-result-count").textContent = "No matches found. Try another team name or season.";
+      return;
+    }
+    $("pm-result-count").textContent = fixtures.length === PM_LIST_LIMIT
+      ? "Showing the " + PM_LIST_LIMIT + " newest matches. Type a team name to narrow it down."
+      : fixtures.length + (fixtures.length === 1 ? " match" : " matches");
+
+    for (const fixture of fixtures) {
+      const card = document.createElement("button");
+      card.className = "match-card";
+      const teams = document.createElement("div");
+      teams.className = "teams";
+      teams.textContent = fixture.home_team + " v " + fixture.away_team;
+      const when = document.createElement("div");
+      when.className = "league";
+      when.textContent = niceDate(fixture.date) + " · " + fixture.season;
+      card.append(teams, when);
+      card.addEventListener("click", () => pickFixture(fixture, card));
+      list.append(card);
+    }
+  }
+
+  async function pickFixture(fixture, card) {
+    document.querySelectorAll("#pm-list .match-card").forEach((c) => c.classList.remove("selected"));
+    card.classList.add("selected");
+    try {
+      showPrematchForecast(await getJsonOrDetail("/prematch/fixtures/" + fixture.id + "/forecast"));
+    } catch (err) {
+      pmStatus("Could not load the forecast (" + err.message + ").", "error");
+    }
+  }
+
+  // Draw one forecast (a real fixture or a made-up matchup) in the forecast card.
+  function showPrematchForecast(f) {
+    $("pm-status").className = "status hidden";
+    const home = f.home_team;
+    const away = f.away_team;
+    const real = f.fixture;  // null for a made-up matchup
+
+    $("pm-title").textContent = home + " v " + away + (real ? " · " + niceDate(real.date) : "");
+    let summary = "Model: " + home + " " + f.home_xg.toFixed(1) + " xG, " + away + " " + f.away_xg.toFixed(1) + " xG.";
+    if (real) summary += " Real score: " + real.home_score + "-" + real.away_score + ".";
+    $("pm-summary").textContent = summary;
+
+    $("pm-xg-home").textContent = fmt(f.home_xg);
+    $("pm-xg-away").textContent = fmt(f.away_xg);
+    $("pm-xg-home-label").textContent = home + " expected goals";
+    $("pm-xg-away-label").textContent = away + " expected goals";
+    setBarPart("pm-bar-home", f.home_win_prob);
+    setBarPart("pm-bar-draw", f.draw_prob);
+    setBarPart("pm-bar-away", f.away_win_prob);
+    $("pm-label-home").textContent = home + " win";
+    $("pm-label-away").textContent = away + " win";
+
+    const body = $("pm-scorelines");
+    body.innerHTML = "";
+    for (const s of f.top_scorelines) {
+      const row = document.createElement("tr");
+      const isReal = real && s.home_goals === real.home_score && s.away_goals === real.away_score;
+      row.innerHTML =
+        '<td class="' + (isReal ? "real" : "") + '">' + s.home_goals + "-" + s.away_goals +
+        (isReal ? " (the real score)" : "") + "</td>" +
+        '<td class="num">' + (s.prob * 100).toFixed(1) + "%</td>";
+      body.append(row);
+    }
+
+    $("pm-model").textContent = "How: " + f.model_label + ". " + formAsOfText(f);
+    $("pm-model").classList.toggle("warn", !f.trained_model_used);
+
+    fillFormTable("pm-form", home, away, f.features);
+    $("pm-forecast").classList.remove("hidden");
+  }
+
+  // Which games the form numbers come from.
+  function formAsOfText(f) {
+    if (f.fixture) return "Form: the 5 games each team played before " + niceDate(f.form_as_of) + ".";
+    // A made-up matchup: each team's last 5 games in the data. Show both dates if they differ.
+    if (f.home_form_as_of === f.away_form_as_of) return "Form as of " + niceDate(f.form_as_of) + ".";
+    return "Form as of " + niceDate(f.form_as_of) + " (" + f.home_team + "'s last game: " +
+      niceDate(f.home_form_as_of) + ", " + f.away_team + "'s: " + niceDate(f.away_form_as_of) + ").";
+  }
+
+  // ---------- Mode switch: past fixtures / any two teams ----------
+  let teamsLoaded = false;
+
+  function showMode(mode) {
+    const past = mode === "past";
+    $("pm-past").classList.toggle("hidden", !past);
+    $("pm-pick").classList.toggle("hidden", past);
+    $("pm-mode-past").setAttribute("aria-pressed", String(past));
+    $("pm-mode-pick").setAttribute("aria-pressed", String(!past));
+    $("pm-forecast").classList.add("hidden");  // a new mode starts with an empty forecast
+    if (!past && !teamsLoaded) {
+      teamsLoaded = true;
+      loadTeams();
+    }
+  }
+
+  // Fill both team dropdowns: the newest season's teams, or every team if the box is ticked.
+  async function loadTeams() {
+    const all = $("pm-all-teams").checked;
+    let teams;
+    try {
+      teams = await getJsonOrDetail("/prematch/teams" + (all ? "?all=true" : ""));
+    } catch (err) {
+      showPickError("Could not load the teams (" + err.message + ").");
+      return;
+    }
+    for (const id of ["pm-home", "pm-away"]) {
+      const select = $(id);
+      const before = select.value;
+      select.innerHTML = "";
+      for (const team of teams) {
+        const option = document.createElement("option");
+        option.value = team;
+        option.textContent = team;
+        select.append(option);
+      }
+      if (teams.includes(before)) select.value = before;  // keep the choice when the list changes
+    }
+    // Start with two different teams so the first click works.
+    if ($("pm-home").value === $("pm-away").value && teams.length > 1) $("pm-away").value = teams[1];
+  }
+
+  function showPickError(text) {
+    $("pm-pick-error").textContent = text;
+    $("pm-pick-error").classList.toggle("hidden", !text);
+  }
+
+  async function forecastMatchup() {
+    showPickError("");
+    const params = new URLSearchParams({ home: $("pm-home").value, away: $("pm-away").value });
+    try {
+      showPrematchForecast(await getJsonOrDetail("/prematch/forecast?" + params));
+    } catch (err) {
+      $("pm-forecast").classList.add("hidden");
+      showPickError(err.message);  // e.g. "Pick two different teams."
+    }
+  }
+
+  $("pm-mode-past").addEventListener("click", () => showMode("past"));
+  $("pm-mode-pick").addEventListener("click", () => showMode("pick"));
+  $("pm-all-teams").addEventListener("change", loadTeams);
+  $("pm-go").addEventListener("click", forecastMatchup);
+
+  $("tab-btn-replay").addEventListener("click", () => showTab("replay"));
+  $("tab-btn-prematch").addEventListener("click", () => showTab("prematch"));
+  $("tab-btn-market").addEventListener("click", () => showTab("market"));
+  $("mk-go").addEventListener("click", compareMarket);
+  $("mk-ticker").addEventListener("keydown", (e) => { if (e.key === "Enter") compareMarket(); });
+  $("mk-auto").addEventListener("change", onAutoRefreshChange);
+  $("pm-search").addEventListener("input", onPmSearchInput);
+  $("pm-season").addEventListener("change", searchFixtures);
+
+  // ================================================================
+  // Market comparison (Kalshi) tab
+  // ================================================================
+  const AUTO_REFRESH_MS = 5000;
+  let autoTimer = null;
+
+  function mkStatus(text, kind) {
+    const box = $("mk-status");
+    box.textContent = text;
+    box.className = "status " + kind + (text ? "" : " hidden");
+  }
+
+  function cents(dollars) {
+    return dollars === null || dollars === undefined ? "–" : Math.round(dollars * 100) + "¢";
+  }
+
+  function pct(p) {
+    return p === null || p === undefined ? "–" : Math.round(p * 100) + "%";
+  }
+
+  // The colour class for a suggestion: buy = green, sell = red, hold = grey, low confidence = amber.
+  function signalClass(signal) {
+    if (signal.startsWith("LOW CONFIDENCE")) return "low";
+    if (signal.startsWith("BUY")) return "buy";
+    if (signal.startsWith("SELL")) return "sell";
+    return "hold";
+  }
+
+  async function compareMarket() {
+    const params = new URLSearchParams({
+      ticker: $("mk-ticker").value.trim(),
+      threshold: String((Number($("mk-threshold").value) || 0) / 100),  // cents -> dollars
+      demo: String($("mk-demo").checked),
+    });
+    if (!$("mk-result").classList.contains("hidden")) mkStatus("", "loading");
+    else mkStatus("Asking for prices…", "loading");
+    try {
+      showComparison(await getJsonOrDetail("/market/compare?" + params));
+      mkStatus("", "loading");
+    } catch (err) {
+      $("mk-result").classList.add("hidden");
+      mkStatus(err.message, "error");
+    }
+  }
+
+  function showComparison(c) {
+    $("mk-title").textContent = c.event_title + " (" + c.match_date + ")";
+    $("mk-source").textContent = c.source;
+    $("mk-source").className = "mk-source " + (c.is_sample ? "sample" : "live");
+    $("mk-time").textContent = "Updated " + new Date().toLocaleTimeString() + ". Home: " + c.home_team + ", away: " + c.away_team + ".";
+    $("mk-headline").textContent = c.headline;
+
+    const warnings = $("mk-warnings");
+    warnings.innerHTML = "";
+    for (const text of c.warnings) {
+      const li = document.createElement("li");
+      li.textContent = text;
+      warnings.appendChild(li);
+    }
+    warnings.classList.toggle("hidden", c.warnings.length === 0);
+
+    const rows = $("mk-rows");
+    const reasons = $("mk-reasons");
+    rows.innerHTML = "";
+    reasons.innerHTML = "";
+    for (const o of c.outcomes) {
+      const tr = document.createElement("tr");
+      const cells = [
+        o.label,
+        cents(o.yes_bid) + " / " + cents(o.yes_ask),
+        pct(o.implied_prob),
+        pct(o.model_prob),
+        o.edge_cents === null ? "–" : (o.edge_cents > 0 ? "+" : "") + o.edge_cents.toFixed(0) + "¢",
+      ];
+      for (const text of cells) {
+        const td = document.createElement("td");
+        td.textContent = text;
+        tr.appendChild(td);
+      }
+      const td = document.createElement("td");
+      const tag = document.createElement("span");
+      tag.className = "signal " + signalClass(o.signal);
+      tag.textContent = o.signal;
+      td.appendChild(tag);
+      tr.appendChild(td);
+      rows.appendChild(tr);
+
+      const p = document.createElement("p");
+      p.className = "mk-reason";
+      p.textContent = o.label + ": " + o.reason;
+      reasons.appendChild(p);
+    }
+
+    const dates = "Form as of: " + c.home_team + " " + c.home_form_as_of + ", " + c.away_team + " " + c.away_form_as_of + ".";
+    $("mk-model").textContent = "Model: " + c.model_label + ". Expected goals " + c.home_xg.toFixed(2) + " – " + c.away_xg.toFixed(2) + ". " + dates;
+    $("mk-model").classList.toggle("model-note", true);
+    $("mk-model").classList.toggle("warn", !c.trained_model_used);
+    $("mk-result").classList.remove("hidden");
+  }
+
+  function stopAutoRefresh() {
+    if (autoTimer !== null) clearInterval(autoTimer);
+    autoTimer = null;
+    $("mk-auto").checked = false;
+  }
+
+  // Off by default. When on, the page asks OUR API every 5 s (never Kalshi directly).
+  function onAutoRefreshChange() {
+    if ($("mk-auto").checked) {
+      compareMarket();
+      autoTimer = setInterval(compareMarket, AUTO_REFRESH_MS);
+    } else {
+      stopAutoRefresh();
+    }
+  }
+
+  init();
+  loadModelInfo();
+</script>
+</body>
+</html>

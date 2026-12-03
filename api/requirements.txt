@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+pytest
+httpx
+# Pre-match model (Phase 8). Pinned: the saved .joblib needs the same scikit-learn
+# to load safely, and these are the newest versions that support Python 3.9.
+scikit-learn==1.6.1
+pandas==2.3.3
+numpy==2.0.2
+joblib==1.5.3
